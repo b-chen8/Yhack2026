@@ -78,10 +78,10 @@ router.get('/prices', async (req, res, next) => {
 // GET /count - Total number of active markets
 router.get('/count', async (req, res, next) => {
   try {
-    // Paginate through Gamma API to get an accurate count (up to 5 pages of 200)
+    // Paginate through Gamma API to get an accurate count
     let total = 0;
     const pageSize = 200;
-    for (let offset = 0; offset < 1000; offset += pageSize) {
+    for (let offset = 0; offset < 10000; offset += pageSize) {
       const data = await polymarket.getMarkets({ limit: pageSize, offset, active: true, closed: false, archived: false });
       const page = Array.isArray(data) ? data : data.markets || data.results || [];
       total += page.length;
