@@ -1,8 +1,0 @@
-{
-  "permissions": {
-    "allow": [
-      "Bash(npm install:*)",
-      "Bash(node -e \"require\\(''./src/routes/markets''\\); require\\(''./src/routes/orders''\\); require\\(''./src/routes/activity''\\); require\\(''./src/routes/analytics''\\); require\\(''./src/utils/calculations''\\); console.log\\(''All modules load OK''\\);\")"
-    ]
-  }
-}
