@@ -1,0 +1,55 @@
+# Runs the tests and checks on every push and pull request.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  client:
+    name: Client tests and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build # type-checks everything, tests included
+
+  server:
+    name: Server checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            client/package-lock.json
+            server/package-lock.json
+      - run: npm ci
+        working-directory: client # sync-math uses the client's TypeScript
+      - run: npm ci
+        working-directory: server
+      - name: Generated shared code is up to date
+        working-directory: server
+        run: |
+          npm run sync-math
+          git diff --exit-code -- src/utils/shared || {
+            echo "::error::server/src/utils/shared is out of date: run 'npm run sync-math' in server/ and commit the result"
+            exit 1
+          }
+      - name: API routes load
+        working-directory: server
+        run: node -e "require('./src/routes/analytics'); require('./src/routes/hedge')"

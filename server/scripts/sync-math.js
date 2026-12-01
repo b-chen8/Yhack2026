@@ -24,8 +24,9 @@ fs.mkdirSync(outDir, { recursive: true });
 
 for (const file of FILES) {
   const src = path.join(root, 'client', 'src', 'lib', file);
-  const { outputText } = ts.transpileModule(fs.readFileSync(src, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  const { outputText } = ts.transpileModule(fs.readFileSync(src, 'utf8').replace(/\r\n/g, '\n'), {
+    // LF on every OS, so CI can check the committed output is current
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, newLine: ts.NewLineKind.LineFeed },
     fileName: file,
   });
   const header =

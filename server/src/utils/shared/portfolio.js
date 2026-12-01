@@ -102,48 +102,63 @@ function buildGroups(positions) {
 }
 const MAX_POINTS = 4000;
 const REBIN_TO = 1000;
-/** Exact convolution across independent groups; re-binned (bins never straddle 0) if it grows large. */
+/** Merge points into buckets, keeping each bucket's probability-weighted mean P&L. */
+function mergeInto(acc, key, pnl, prob) {
+    const a = acc.get(key);
+    if (a) {
+        a.sum += pnl * prob;
+        a.prob += prob;
+    }
+    else {
+        acc.set(key, { sum: pnl * prob, prob });
+    }
+}
+function fromBuckets(acc) {
+    return [...acc.values()].map((a) => ({ pnl: a.sum / a.prob, prob: a.prob }));
+}
+/**
+ * Distribution of total P&L: an exact convolution across independent groups. Totals
+ * that agree to a millionth of a dollar are merged (that only absorbs floating-point
+ * noise; rounding to cents at each step would let errors build up). If the number of
+ * distinct totals grows past MAX_POINTS it is re-binned, which keeps total probability
+ * and the mean but makes the shape approximate.
+ */
 function pnlDistribution(groups) {
-    let dist = new Map([[0, 1]]);
+    let dist = [{ pnl: 0, prob: 1 }];
     let approximate = false;
     for (const g of groups) {
         const next = new Map();
-        for (const [v, p] of dist) {
+        for (const d of dist) {
             for (const o of g.outcomes) {
                 if (o.prob <= 0)
                     continue;
-                const k = Math.round((v + o.pnl) * 100) / 100;
-                next.set(k, (next.get(k) ?? 0) + p * o.prob);
+                const v = d.pnl + o.pnl;
+                mergeInto(next, Math.round(v * 1e6), v, d.prob * o.prob);
             }
         }
-        dist = next;
-        if (dist.size > MAX_POINTS) {
+        dist = fromBuckets(next);
+        if (dist.length > MAX_POINTS) {
             dist = rebin(dist, REBIN_TO);
             approximate = true;
         }
     }
-    const points = [...dist].map(([pnl, prob]) => ({ pnl, prob })).sort((a, b) => a.pnl - b.pnl);
-    return { points, approximate };
+    return { points: dist.sort((a, b) => a.pnl - b.pnl), approximate };
 }
 function rebin(dist, bins) {
-    const vals = [...dist.keys()];
-    const lo = Math.min(...vals);
-    const hi = Math.max(...vals);
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const d of dist) {
+        lo = Math.min(lo, d.pnl);
+        hi = Math.max(hi, d.pnl);
+    }
     const w = (hi - lo) / bins || 1;
     const acc = new Map();
-    for (const [v, p] of dist) {
-        const i = v > 0 ? Math.ceil(v / w) : Math.floor(v / w); // bins anchored at 0, so none straddles it
-        const a = acc.get(i) ?? { sum: 0, prob: 0 };
-        a.sum += v * p;
-        a.prob += p;
-        acc.set(i, a);
+    for (const d of dist) {
+        // Buckets are anchored at 0, so none mixes gains with losses
+        const i = d.pnl > 0 ? Math.ceil(d.pnl / w) : Math.floor(d.pnl / w);
+        mergeInto(acc, i, d.pnl, d.prob);
     }
-    const out = new Map();
-    for (const a of acc.values()) {
-        const k = Math.round((a.sum / a.prob) * 100) / 100;
-        out.set(k, (out.get(k) ?? 0) + a.prob);
-    }
-    return out;
+    return fromBuckets(acc);
 }
 function probWhere(d, pred) {
     return d.points.reduce((s, p) => s + (pred(p.pnl) ? p.prob : 0), 0);

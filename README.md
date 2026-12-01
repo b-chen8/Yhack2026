@@ -1,5 +1,7 @@
 # PolyLens: Polymarket Trading Analytics
 
+[![CI](https://github.com/b-chen8/Yhack2026/actions/workflows/ci.yml/badge.svg)](https://github.com/b-chen8/Yhack2026/actions/workflows/ci.yml)
+
 A TradFi-style analytics suite for Polymarket prediction markets. Originally built for YHack 2026.
 
 ### ▶ [Live demo: b-chen8.github.io/Yhack2026](https://b-chen8.github.io/Yhack2026/)
@@ -90,9 +92,24 @@ PORT=5000
 POLYMARKET_API_KEY=   # not needed: all data used here is public
 ```
 
+## Tests
+
+```bash
+cd client
+npm test              # or: npm run test:watch
+```
+
+Unit tests (Vitest) cover the code the numbers depend on:
+
+- **`barrier.test.ts`:** the closed-form touch probability against a seeded Monte Carlo simulation (with the Broadie–Glasserman–Kou continuity correction; agreement within 0.002), implied-vol round trips, the Brownian-bridge formula averaging back to the touch probability, and hedge payoffs and cover sizing.
+- **`portfolio.test.ts`:** one-winner groups and shared markets, odds normalisation, expected P&L = mark-to-market, and the convolved distribution against brute-force enumeration of every scenario (exact to the cent), including the bucketed path for large portfolios.
+- **`gamma.test.ts`:** parsing of Gamma responses: JSON-string fields, search matching and event tagging, barrier ladders.
+
+CI (`.github/workflows/ci.yml`) runs the tests and a full type-checked build on every push and pull request. It also fails if `server/src/utils/shared/` is out of date with the client code it's generated from. The Pages deploy runs the tests first and won't publish if they fail.
+
 ## Deploying the demo
 
-`.github/workflows/pages.yml` builds `client/` and publishes it to GitHub Pages on every push to `main` (or run it by hand from the Actions tab). One-time setup: **Settings → Pages → Source: GitHub Actions**.
+`.github/workflows/pages.yml` tests and builds `client/` and publishes it to GitHub Pages on every push to `main` (or run it by hand from the Actions tab). One-time setup: **Settings → Pages → Source: GitHub Actions**.
 
 The build uses relative asset paths and hash URLs (`/#/hedge`), so it works under any subpath and deep links survive a reload. To host it elsewhere, run `npm run build` in `client/` and serve `client/dist/` as static files.
 
