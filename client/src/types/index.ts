@@ -9,6 +9,7 @@ export interface Market {
   category?: string;
   tags?: string[];
   volume: number;
+  volume24hr?: number;
   liquidity: number;
   endDate?: string;
   active: boolean;
@@ -51,34 +52,6 @@ export interface PayoffPoint {
   probability: number;
   pnl: number;
   percentReturn: number;
-}
-
-/** P&L at expiry for one terminal price (from /api/analytics/hedge). */
-export interface HedgePoint {
-  price: number;
-  unhedged: number;
-  /** Expected hedged P&L given the price ends here. */
-  hedged: number;
-  /** Range of hedged P&L depending on whether barriers were touched along the way. */
-  hedgedLow: number;
-  hedgedHigh: number;
-}
-
-export interface ScenarioPoint {
-  date: string;
-  daysRemaining: number;
-  bearPnl: number;
-  basePnl: number;
-  bullPnl: number;
-  currentProbPnl: number;
-}
-
-/** One combination of outcomes (from /api/analytics/portfolio). */
-export interface PortfolioScenario {
-  prob: number;
-  pnl: number;
-  /** One outcome label per group, in the order of `groups`. */
-  outcomes: string[];
 }
 
 export interface Position {

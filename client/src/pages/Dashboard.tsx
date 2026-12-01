@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { TrendingUp, Shield, LineChart, Layers, RefreshCw, AlertCircle } from 'lucide-react'
-import { fetchMarkets, fetchMarketCount } from '../lib/api'
+import { fetchMarkets } from '../lib/api'
 import { formatCurrency } from '../lib/calculations'
 import type { Market } from '../types'
 
@@ -55,18 +55,11 @@ const TOOLS = [
 export default function Dashboard() {
   const { data: markets = [], isLoading, error, refetch } = useQuery({
     queryKey: ['markets', 'dashboard'],
-    queryFn: () => fetchMarkets({ limit: 20, active: true }),
+    queryFn: () => fetchMarkets({ limit: 20 }),
     refetchInterval: 20000,
   })
 
-  const { data: activeCount } = useQuery({
-    queryKey: ['markets', 'count'],
-    queryFn: fetchMarketCount,
-    staleTime: 5 * 60 * 1000, // server recounts every 30 min
-    // The server returns null until its first background count finishes, so poll until then
-    refetchInterval: (query) => (query.state.data == null ? 15_000 : 5 * 60 * 1000),
-  })
-
+  const volume24h = markets.reduce((sum, m) => sum + (Number(m.volume24hr) || 0), 0)
   const totalVolume = markets.reduce((sum, m) => sum + (m.volume || 0), 0)
   const totalLiquidity = markets.reduce((sum, m) => sum + (m.liquidity || 0), 0)
 
@@ -94,11 +87,11 @@ export default function Dashboard() {
       {/* Summary Stats */}
       <div className="grid grid-cols-3 gap-4 mb-8">
         <div className="bg-[#111118] border border-[#1e1e2e] rounded-xl p-5">
-          <p className="text-xs text-slate-500 uppercase tracking-wider mb-2">Active Markets</p>
+          <p className="text-xs text-slate-500 uppercase tracking-wider mb-2">24h Volume</p>
           <p className="text-3xl font-bold text-white font-mono">
-            {activeCount ?? '—'}
+            {isLoading ? '—' : formatCurrency(volume24h, true)}
           </p>
-          <p className="text-xs text-slate-600 mt-1">active markets</p>
+          <p className="text-xs text-slate-600 mt-1">top {markets.length} markets today</p>
         </div>
         <div className="bg-[#111118] border border-[#1e1e2e] rounded-xl p-5">
           <p className="text-xs text-slate-500 uppercase tracking-wider mb-2">Total Volume</p>

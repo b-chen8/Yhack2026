@@ -1,29 +1,8 @@
 const express = require('express');
 const router = express.Router();
 const polymarket = require('../services/polymarket');
-
-// Gamma sends some array fields as JSON strings, e.g. outcomePrices: '["0.4", "0.6"]'
-function parseJsonArray(v) {
-  if (Array.isArray(v)) return v;
-  if (typeof v !== 'string') return undefined;
-  try {
-    const parsed = JSON.parse(v);
-    return Array.isArray(parsed) ? parsed : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function normalizeMarket(m) {
-  return {
-    ...m,
-    volume: parseFloat(m.volume) || 0,
-    liquidity: parseFloat(m.liquidity) || 0,
-    outcomes: parseJsonArray(m.outcomes),
-    outcomePrices: parseJsonArray(m.outcomePrices),
-    clobTokenIds: parseJsonArray(m.clobTokenIds),
-  };
-}
+// Same parsing as the client (generated from client/src/lib/gamma.ts; see scripts/sync-math.js)
+const { normalizeMarket, marketsFromSearch } = require('../utils/shared/gamma');
 
 // GET / - List markets with optional filters
 router.get('/', async (req, res, next) => {
@@ -129,34 +108,14 @@ router.get('/count', (req, res) => {
   res.json({ count: countCache.count, updatedAt: countCache.updatedAt });
 });
 
-// GET /search - Search across all active markets by question text
+// GET /search - Search all open markets (questions and event titles) via Gamma's search
 router.get('/search', async (req, res, next) => {
   try {
     const { q, limit = 50 } = req.query;
-    if (!q || !q.trim()) return res.json([]);
-
-    const query = q.trim().toLowerCase();
-    const pageSize = 200;
-    const matched = [];
-
-    // Page through Gamma API until we have enough results or exhaust markets
-    // Gamma caps page size server-side (currently 100), so advance by what it actually returned
-    for (let offset = 0; offset < 2000; ) {
-      const data = await polymarket.getMarkets({ limit: pageSize, offset, active: true, closed: false, archived: false });
-      const page = Array.isArray(data) ? data : data.markets || data.results || [];
-
-      for (const m of page) {
-        if ((m.question || '').toLowerCase().includes(query)) {
-          matched.push(normalizeMarket(m));
-        }
-      }
-
-      // Stop if last page or enough results
-      if (page.length === 0 || matched.length >= parseInt(limit, 10) * 2) break;
-      offset += page.length;
-    }
-
-    res.json(matched.slice(0, parseInt(limit, 10)));
+    if (!q || !String(q).trim()) return res.json([]);
+    const query = String(q).trim();
+    const events = await polymarket.searchEvents(query, 20);
+    res.json(marketsFromSearch(events, query, Math.min(200, parseInt(limit, 10) || 50)));
   } catch (err) {
     next(err);
   }

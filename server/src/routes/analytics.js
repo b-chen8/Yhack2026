@@ -94,7 +94,9 @@ router.post('/pnl', (req, res, next) => {
  *            cost,                       // price paid per share of `side`, 0–1
  *            marketPrice?,               // YES mid, used to back out implied vol
  *            sigma? }],                  // vol override for this leg
- *   vol?: number,                        // reference vol (e.g. 0.6); default: median leg implied vol
+ *   vol?: number,                        // your vol view (e.g. 0.6), applied to every leg.
+ *                                        // Omit to value each leg at its own implied vol
+ *                                        // (then edge = spread paid vs the mid)
  *   priceRange?: { min, max }, steps?: number
  * }
  */
@@ -137,7 +139,12 @@ router.post('/hedge', async (req, res, next) => {
     const medianIv = ivs.length ? ivs[Math.floor((ivs.length - 1) / 2)] : null;
     const refVol = req.body.vol !== undefined ? positiveNumber(req.body.vol, 'vol') : medianIv ?? 0.6;
 
-    const legInputs = parsed.map((p) => ({ ...p.leg, sigma: p.sigmaOverride ?? p.iv ?? refVol }));
+    // Same modes as the Hedge Tool: your vol for every leg, or each leg's own implied vol
+    const userVol = req.body.vol !== undefined;
+    const legInputs = parsed.map((p) => ({
+      ...p.leg,
+      sigma: p.sigmaOverride ?? (userVol ? refVol : p.iv ?? refVol),
+    }));
 
     // Default range: ±3σ of the expiry distribution, widened to include barriers and entry
     let min;
@@ -171,7 +178,7 @@ router.post('/hedge', async (req, res, next) => {
     }
 
     const legsOut = legInputs.map((l, i) => {
-      const touch = barrier.touchProbability(l.direction, spot, l.strike, refVol, years);
+      const touch = barrier.touchProbability(l.direction, spot, l.strike, l.sigma, years);
       const fair = l.side === 'YES' ? touch : 1 - touch;
       return {
         ...l,
