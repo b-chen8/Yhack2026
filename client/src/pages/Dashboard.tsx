@@ -184,7 +184,7 @@ export default function Dashboard() {
                           yesPct >= 50 ? 'text-green-400' : 'text-red-400'
                         }`}
                       >
-                        {yesPct}%
+                        {yesPrice !== null && yesPrice < 0.005 ? '<1' : yesPrice !== null && yesPrice > 0.995 ? '>99' : yesPct}%
                       </span>
                     ) : (
                       <span className="text-slate-600 text-sm">—</span>

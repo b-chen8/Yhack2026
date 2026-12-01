@@ -2,7 +2,9 @@
 
 A TradFi-style analytics suite for Polymarket prediction markets. Originally built for YHack 2026.
 
-**Live demo: https://b-chen8.github.io/Yhack2026/**
+### ▶ [Live demo: b-chen8.github.io/Yhack2026](https://b-chen8.github.io/Yhack2026/)
+
+Runs entirely in your browser on live Polymarket data. No sign-up and no backend.
 
 PolyLens gives prediction-market traders the kind of tooling that exists for options and futures: payoff curves, hedging with implied volatility, and probability-weighted portfolio risk. It uses live Polymarket data throughout.
 
