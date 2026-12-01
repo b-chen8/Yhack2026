@@ -16,6 +16,12 @@ const clobClient = axios.create({
   headers: { 'Content-Type': 'application/json' },
 });
 
+// Public trade history (CLOB /trades now requires authentication)
+const dataClient = axios.create({
+  baseURL: 'https://data-api.polymarket.com/v2',
+  timeout: 15000,
+});
+
 // Attach API key if provided
 function attachApiKey(client) {
   client.interceptors.request.use((config) => {
@@ -57,12 +63,38 @@ async function getMarkets(params = {}) {
 }
 
 /**
- * Fetch a single market by its condition ID from the Gamma API.
- * @param {string} conditionId
+ * Fetch one page of markets via Gamma's keyset pagination, which (unlike
+ * /markets) has no offset ceiling. Pass the previous page's next_cursor
+ * as `afterCursor`. Returns { markets, next_cursor }.
+ * @param {object} params
+ * @param {string} [afterCursor]
  */
-async function getMarketById(conditionId) {
-  const response = await gammaClient.get(`/markets/${conditionId}`);
+async function getMarketsKeyset(params = {}, afterCursor) {
+  const query = { limit: 100, ...params };
+  if (afterCursor) query.after_cursor = afterCursor;
+  const response = await gammaClient.get('/markets/keyset', { params: query });
   return response.data;
+}
+
+/**
+ * Fetch a single market by Gamma ID (numeric) or condition ID (0x…).
+ * Gamma's /markets/{id} only accepts the numeric ID; condition IDs go through a filter.
+ * Returns null when no market matches.
+ * @param {string} id
+ */
+async function getMarketById(id) {
+  if (/^0x[0-9a-f]+$/i.test(id)) {
+    const response = await gammaClient.get('/markets', { params: { condition_ids: id } });
+    const list = Array.isArray(response.data) ? response.data : [];
+    return list[0] || null;
+  }
+  try {
+    const response = await gammaClient.get(`/markets/${encodeURIComponent(id)}`);
+    return response.data;
+  } catch (err) {
+    if (err.response?.status === 404 || err.response?.status === 422) return null;
+    throw err;
+  }
 }
 
 /**
@@ -97,15 +129,31 @@ async function getOrderBook(tokenId) {
 }
 
 /**
- * Fetch recent trades for a token.
- * @param {string} tokenId
- * @param {number} limit
+ * Recent public trades for a market, newest first, from Polymarket's data API.
+ * The API filters by condition ID only, so an outcome token filter is applied here.
+ * Trader identity fields (wallet, name, profile) are dropped: the app doesn't need them.
+ * @param {string} conditionId
+ * @param {{ tokenId?: string, limit?: number }} [opts]
  */
-async function getTrades(tokenId, limit = 50) {
-  const response = await clobClient.get('/trades', {
-    params: { token_id: tokenId, limit },
+async function getTrades(conditionId, { tokenId, limit = 50 } = {}) {
+  const want = Math.min(Math.max(1, limit), 200);
+  const response = await dataClient.get('/trades', {
+    // Over-fetch when filtering to one outcome, since both outcomes come back mixed
+    params: { condition: conditionId, limit: tokenId ? Math.min(want * 3, 500) : want },
   });
-  return response.data;
+  const rows = Array.isArray(response.data?.data) ? response.data.data : [];
+  return rows
+    .filter((t) => !tokenId || t.token_id === tokenId)
+    .slice(0, want)
+    .map((t) => ({
+      side: t.side,
+      price: t.price,
+      size: t.size,
+      outcome: t.outcome,
+      tokenId: t.token_id,
+      timestamp: t.timestamp,
+      transactionHash: t.transaction_hash,
+    }));
 }
 
 /**
@@ -157,6 +205,7 @@ async function getPositions() {
 module.exports = {
   // Gamma
   getMarkets,
+  getMarketsKeyset,
   getMarketById,
   getEvents,
   getEventById,

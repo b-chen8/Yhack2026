@@ -62,7 +62,9 @@ export default function Dashboard() {
   const { data: activeCount } = useQuery({
     queryKey: ['markets', 'count'],
     queryFn: fetchMarketCount,
-    staleTime: 5 * 60 * 1000, // recount every 5 min
+    staleTime: 5 * 60 * 1000, // server recounts every 30 min
+    // The server returns null until its first background count finishes, so poll until then
+    refetchInterval: (query) => (query.state.data == null ? 15_000 : 5 * 60 * 1000),
   })
 
   const totalVolume = markets.reduce((sum, m) => sum + (m.volume || 0), 0)

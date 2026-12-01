@@ -7,6 +7,7 @@ const marketsRouter = require('./routes/markets');
 const ordersRouter = require('./routes/orders');
 const activityRouter = require('./routes/activity');
 const analyticsRouter = require('./routes/analytics');
+const hedgeRouter = require('./routes/hedge');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -21,6 +22,7 @@ app.use('/api/markets', marketsRouter);
 app.use('/api/orders', ordersRouter);
 app.use('/api/activity', activityRouter);
 app.use('/api/analytics', analyticsRouter);
+app.use('/api/hedge', hedgeRouter);
 
 // Health check
 app.get('/api/health', (req, res) => {

@@ -94,54 +94,6 @@ function getPositionStats(shares, entryPrice, side) {
 }
 
 /**
- * Generate combined payoff for a crypto spot position + prediction market hedge.
- *
- * The hedge is modeled as: the prediction market price tracks (1 - normalized asset price).
- * So when the crypto price is at the LOW end of the range, the YES price of the hedge is HIGH,
- * providing downside protection.
- *
- * @param {number} cryptoSize       - Dollar size of crypto position
- * @param {number} cryptoEntry      - Entry price of the crypto asset
- * @param {number} hedgeShares      - Shares of prediction market purchased
- * @param {number} hedgeEntry       - Entry price of hedge in [0,1]
- * @param {'YES'|'NO'} hedgeSide
- * @param {Array<number>} pricePoints - Asset prices to evaluate
- * @returns {Array<{assetPrice, cryptoPnl, hedgePnl, totalPnl}>}
- */
-function generateHedgePayoff(
-  cryptoSize,
-  cryptoEntry,
-  hedgeShares,
-  hedgeEntry,
-  hedgeSide,
-  pricePoints
-) {
-  const priceMin = Math.min(...pricePoints);
-  const priceMax = Math.max(...pricePoints);
-  const range = priceMax - priceMin || 1;
-
-  return pricePoints.map((assetPrice) => {
-    // Crypto PnL (long position): proportional return
-    const cryptoPnl = cryptoSize * (assetPrice / cryptoEntry - 1);
-
-    // Hedge: normalise asset price to [0,1] and flip so low price → high YES prob
-    const normalised = (assetPrice - priceMin) / range; // 0=low,1=high
-    const yesProbability = 1 - normalised;              // higher when price drops
-
-    const hedgeCurrentPrice = hedgeSide === 'YES' ? yesProbability : (1 - yesProbability);
-    const hedgeCostPerShare = hedgeSide === 'YES' ? hedgeEntry : (1 - hedgeEntry);
-    const hedgePnl = hedgeShares * (hedgeCurrentPrice - hedgeCostPerShare);
-
-    return {
-      assetPrice: Math.round(assetPrice * 100) / 100,
-      cryptoPnl: Math.round(cryptoPnl * 100) / 100,
-      hedgePnl: Math.round(hedgePnl * 100) / 100,
-      totalPnl: Math.round((cryptoPnl + hedgePnl) * 100) / 100,
-    };
-  });
-}
-
-/**
  * Generate time-based scenario analysis.
  * Produces P&L for three probability paths over time remaining until resolution.
  *
@@ -195,6 +147,5 @@ module.exports = {
   generatePayoffCurve,
   calculateBreakeven,
   getPositionStats,
-  generateHedgePayoff,
   generateScenarioAnalysis,
 };
