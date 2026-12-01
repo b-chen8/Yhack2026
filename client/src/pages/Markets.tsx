@@ -238,7 +238,7 @@ export default function Markets() {
                               yesPct >= 50 ? 'text-green-400' : 'text-red-400'
                             }`}
                           >
-                            {yesPct}%
+                            {yesPrice !== null && yesPrice < 0.005 ? "<1" : yesPrice !== null && yesPrice > 0.995 ? ">99" : yesPct}%
                           </div>
                           {isLive && (
                             <span className="absolute -top-1 -right-2 w-1 h-1 rounded-full bg-green-400 animate-pulse" />

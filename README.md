@@ -1,115 +1,172 @@
-# PolyLens — Advanced Polymarket Trading Analytics
+# PolyLens: Polymarket Trading Analytics
 
-A TradFi-style analytics suite for Polymarket prediction markets. Built for YHack 2026.
+A TradFi-style analytics suite for Polymarket prediction markets. Originally built for YHack 2026.
 
-## What It Does
+PolyLens gives prediction-market traders the kind of tooling that exists for options and futures: payoff curves, hedging with implied volatility, and probability-weighted portfolio risk. It uses live Polymarket data throughout.
 
-PolyLens gives traders professional-grade tools to understand, visualize, and manage risk on Polymarket — the kind of tooling that exists for options and futures, but built for prediction markets.
-
-### Tools
-
-**P&L Calculator**
-Model payoff curves for any prediction market position. Enter a market, direction (YES/NO), entry price, and position size — see an interactive payoff curve across all probability outcomes, max profit/loss, risk/reward ratio, and a scenario return table. Updates in real time as you adjust inputs.
-
-**Hedge Tool**
-Combine a crypto spot or perp position (ETH, BTC, SOL) with a Polymarket hedge. Visualizes three payoff curves — crypto only, hedge only, and combined — across a range of asset prices. Useful for modeling how a prediction market can cap downside or add convexity to a directional trade.
-
-**Scenario Analysis**
-Shows how a position performs over time across three probability paths: bear (drifts to 5%), base (stays flat), and bull (drifts to 95%). Helps traders understand the time-value tradeoff of holding vs. selling early.
-
-**Portfolio Builder**
-Add multiple Polymarket positions and see the combined P&L across every resolution scenario (all YES/NO combinations). Identifies best-case, worst-case, and average outcomes.
+## Tools
 
 **Markets Browser**
-Browse live Polymarket markets with real-time price updates via WebSocket. Sortable by volume, liquidity, YES probability, and resolution date. One-click "Analyze" routes directly to the P&L Calculator pre-filled with that market's data.
+Live Polymarket markets with real-time prices over WebSocket (`● LIVE`), sortable by volume, liquidity, probability and end date. "Analyze" opens the market in the P&L Calculator.
+
+**P&L Calculator**
+Payoff curve for a single YES/NO position across every probability: max profit/loss, risk/reward and a scenario table.
+
+**Hedge Tool**
+Hedge a long or short BTC, ETH or SOL position with Polymarket's crypto price-barrier markets ("Will Bitcoin dip to $55,000 by December 31?").
+- Pulls every open "What price will X hit" ladder (weekly, monthly, yearly) and the live spot price.
+- Prices each barrier as a **one-touch option**: YES pays $1 if the price trades at the level at any time before the deadline. Each market's price is converted to an **implied volatility**, and the vol-by-barrier curve is plotted.
+- Charts P&L at expiry against the asset's price. Because a one-touch payout depends on the path, not just the end price, the chart shows the expected hedged P&L plus a band for the full range.
+- Suggests a starting hedge, sizes any leg to break even at its barrier ("cover"), and compares each leg's price with its value at your own vol ("edge").
+- Costs use executable prices: YES at the ask, NO at 1 − bid.
+
+**Scenario Analysis**
+How a position performs over time if the probability drifts to 5% (bear), stays flat (base) or drifts to 95% (bull).
+
+**Portfolio Builder**
+Add positions by searching Polymarket (or manually) and see the distribution of P&L at resolution.
+- **Linked outcomes are respected.** Markets in the same multi-outcome event (for example every candidate in "Democratic Presidential Nominee 2028") can have at most one winner, and positions on the same market resolve together. You can also name your own one-winner groups.
+- **Probability-weighted.** Current prices are used as probabilities, so it reports expected P&L, chance of profit, worst/best case and the 5% tail, not an unweighted average over combinations.
+- Exact for large portfolios (the distribution is convolved, not enumerated), with live prices and browser persistence.
+- Different events are treated as independent. Best and worst case don't depend on that, but the probabilities in between do.
 
 ## Architecture
 
 ```
-Yhack2026/
-├── client/          # React + TypeScript frontend (Vite)
-└── server/          # Express.js backend
+PolyLens/
+├── client/              React + TypeScript frontend (Vite)
+│   └── src/lib/
+│       ├── barrier.ts     one-touch pricing, implied vol, hedge payoff
+│       └── portfolio.ts   outcome groups, P&L distribution
+└── server/              Express backend
+    ├── scripts/sync-math.js   copies client/src/lib math into the server
+    └── src/utils/shared/      generated: do not edit
 ```
 
 **Frontend:** React 18, TypeScript, Tailwind CSS, Recharts, React Query, React Router
+**Backend:** Express.js, Axios, Mongoose (optional)
 
-**Backend:** Express.js, Axios
+The pages compute everything in the browser so they update instantly. The `/api/analytics` endpoints run the **same code**: `client/src/lib/barrier.ts` and `portfolio.ts` are the source of truth, and `npm run sync-math` (in `server/`) transpiles them into `server/src/utils/shared/`. Run it after changing either file.
 
-**Data:**
-- [Gamma API](https://gamma-api.polymarket.com) — market metadata, prices, volume
-- [CLOB API](https://clob.polymarket.com) — order books, last trade prices
-- [Polymarket WebSocket](wss://ws-subscriptions-clob.polymarket.com/ws/) — live price streaming
+**Data sources** (no API keys needed):
+- [Gamma API](https://gamma-api.polymarket.com): markets, events, prices, volume
+- [CLOB API](https://clob.polymarket.com): order books, last trade prices
+- [Data API v2](https://docs.polymarket.com/api-reference/data-api/overview): public trade history
+- [Polymarket market WebSocket](https://docs.polymarket.com) (`wss://ws-subscriptions-clob.polymarket.com/ws/market`): live price updates
+- [Coinbase spot prices](https://api.coinbase.com/v2/prices/BTC-USD/spot): crypto spot for the Hedge Tool
 
 ## Setup
 
 ### Prerequisites
 - Node.js 18+
-- MongoDB (optional — only needed for order storage)
+- MongoDB (optional): only used to store simulated orders. The server starts without it.
 
-### 1. Clone and install
+### 1. Install
 
 ```bash
-# Install server dependencies
 cd server && npm install
-
-# Install client dependencies
 cd ../client && npm install
 ```
 
-### 2. Configure environment
+### 2. Configure
+
+```bash
+cp server/.env.example server/.env
+```
 
 ```bash
 # server/.env
 MONGODB_URI=mongodb://localhost:27017/polymarket
 PORT=5000
-POLYMARKET_API_KEY=your_key_here   # optional for read-only use
+POLYMARKET_API_KEY=   # not needed: all data used here is public
 ```
-
-Get a builder API key at [polymarket.com/settings?tab=builder](https://polymarket.com/settings?tab=builder). The key is only required for placing orders — all analytics and market data work without it.
 
 ### 3. Run
 
 ```bash
-# Terminal 1 — backend (port 5000)
+# Terminal 1: backend (port 5000)
 cd server && npm start
 
-# Terminal 2 — frontend (port 3000)
+# Terminal 2: frontend (port 3000)
 cd client && npm run dev
 ```
 
-Open **http://localhost:3000**
+Open **http://localhost:3000**.
 
-## API Endpoints
+## API
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/markets` | List active markets (paginated) |
-| GET | `/api/markets/search?q=` | Search markets by question |
-| GET | `/api/markets/prices?tokenIds=` | Bulk last-trade prices for token IDs |
-| GET | `/api/markets/:id` | Single market by condition ID |
+| GET | `/api/markets` | Active markets (paginated). `outcomes`, `outcomePrices` and `clobTokenIds` are returned as arrays |
+| GET | `/api/markets/search?q=` | Search open markets by question (scans the first 2,000) |
+| GET | `/api/markets/count` | Number of active markets, counted in the background and cached (`null` until the first count finishes, which takes a few minutes) |
+| GET | `/api/markets/prices?tokenIds=` | Last-trade prices for up to 50 token IDs |
+| GET | `/api/markets/:id` | One market, by Gamma ID or condition ID (`0x…`) |
 | GET | `/api/markets/:id/orderbook?tokenId=` | Order book |
-| GET | `/api/markets/:id/trades?tokenId=` | Recent trades |
-| POST | `/api/analytics/pnl` | P&L curve for a position |
-| POST | `/api/analytics/hedge` | Combined crypto + prediction market payoff |
-| POST | `/api/analytics/scenario` | Time-based scenario analysis |
-| POST | `/api/analytics/portfolio` | Multi-market portfolio payoff |
+| GET | `/api/markets/:id/trades?tokenId=&limit=` | Recent public trades, optionally for one outcome token (max 200; trader identities removed) |
+| GET | `/api/hedge/spot?asset=BTC` | Crypto spot price (BTC, ETH, SOL; cached 15s) |
+| GET | `/api/hedge/events?asset=BTC` | Open "What price will X hit" events, each parsed into barrier legs (direction, strike, bid/ask, token IDs) |
+| POST | `/api/analytics/pnl` | P&L curve for one position |
+| POST | `/api/analytics/scenario` | Bear/base/bull scenario paths over time |
+| POST | `/api/analytics/hedge` | Crypto position + barrier legs: payoff curve, implied vols, fair values, edge, cover sizes, breakevens |
+| POST | `/api/analytics/portfolio` | Outcome groups, expected P&L, chance of profit, worst/best/5% tail, histogram, scenarios |
+| GET/POST/DELETE | `/api/orders` | Simulated order records in MongoDB (never sent to Polymarket) |
 
-## Real-Time Data
+Example hedge request (spot is looked up when only `asset` is given):
 
-Prices update via two layers:
+```json
+POST /api/analytics/hedge
+{
+  "asset": "BTC",
+  "position": { "direction": "long", "sizeUsd": 10000 },
+  "expiry": "2026-12-07T05:00:00Z",
+  "legs": [
+    { "direction": "down", "strike": 56000, "side": "YES", "shares": 1000, "cost": 0.26, "marketPrice": 0.255 }
+  ]
+}
+```
 
-1. **WebSocket** — connects to Polymarket's CLOB WebSocket and streams live price events. Shows a `● LIVE` indicator when connected.
-2. **Polling fallback** — if WebSocket is unavailable, polls `/api/markets/prices` every 12 seconds using the CLOB `/last-trade-price` endpoint.
+Example portfolio request. Positions sharing a `group` can't both resolve YES; prices are YES prices from 0 to 1:
 
-React Query also refetches the full market list every 15–20 seconds.
+```json
+POST /api/analytics/portfolio
+{
+  "positions": [
+    { "marketQuestion": "Will Gavin Newsom win…?", "side": "YES", "shares": 100, "entryPrice": 0.11, "currentPrice": 0.116, "group": "dem-2028" },
+    { "marketQuestion": "Will AOC win…?", "side": "YES", "shares": 100, "entryPrice": 0.17, "currentPrice": 0.17, "group": "dem-2028" }
+  ]
+}
+```
 
-## Prediction Market Math
+## Real-time prices
 
-All P&L calculations use standard binary prediction market mechanics:
+1. **WebSocket:** subscribes to Polymarket's market channel for the YES tokens on screen. The displayed price follows Polymarket's rule: the bid/ask midpoint, or the last trade when the spread is wider than 10¢. The connection is kept alive with a `PING` every 10s and reconnects automatically.
+2. **Polling fallback:** while the WebSocket is down, prices are polled from `/api/markets/prices` every 12 seconds.
 
-| Position | Cost | Profit (resolves YES) | Loss (resolves NO) | Mid-sale at price q |
-|----------|------|----------------------|--------------------|---------------------|
-| Buy YES at p | `n × p` | `n × (1 - p)` | `-n × p` | `n × (q - p)` |
-| Buy NO at p | `n × (1 - p)` | `n × p` | `-n × (1 - p)` | `n × ((1-q) - (1-p))` |
+React Query also refetches market lists every 15–20 seconds.
 
-Breakeven always equals entry price. Risk/reward = max profit / max loss.
+## The math
+
+**Binary positions.** Entry prices are YES prices; a NO position costs `1 − p` per share.
+
+| Position | Cost | Resolves YES | Resolves NO | Sold at YES price q |
+|----------|------|--------------|-------------|---------------------|
+| Buy YES at p | `n × p` | `+n × (1 − p)` | `−n × p` | `n × (q − p)` |
+| Buy NO at p | `n × (1 − p)` | `−n × (1 − p)` | `+n × p` | `n × (p − q)` |
+
+**One-touch barriers (Hedge Tool).** The asset follows driftless geometric Brownian motion (volatility σ, time to expiry T, barrier K, spot S), monitored continuously. With `b = ln(K/S)` and `s = σ√T`:
+
+- Touch probability, down barrier: `N((b + s²/2)/s) + (S/K)·N((b − s²/2)/s)`
+- Touch probability, up barrier: `N((−b − s²/2)/s) + (S/K)·N((−b + s²/2)/s)`
+- **Implied vol** solves touch probability = YES mid price (bisection; the probability rises with σ).
+- Given an end price `S_T` on the far side of the barrier from the start, the chance the path touched K anyway is `exp(−2·ln(K/S)·ln(K/S_T) / (σ²T))` (Brownian bridge). This gives the expected hedged P&L at each end price. Averaged over all end prices it reproduces the touch probability exactly.
+
+These closed forms agree with Monte Carlo simulation to within about 2%; discrete simulation slightly undercounts touches. The real markets resolve on **Binance 1-minute candle lows/highs** for the USDT pair, so brief wicks count, while spot here comes from Coinbase USD. Always read a market's rules before trading.
+
+**Portfolio.** Each one-winner group has outcomes "market i wins" with probability `p_i` (scaled down if the prices sum above 1) plus "none of these" with `1 − Σp_i`. An independent market has YES/NO. The total P&L distribution is the convolution of the groups' distributions. Worst and best case are the sums of each group's worst and best.
+
+## Known limitations
+
+- The Hedge Tool supports BTC, ETH and SOL, and the "What price will X hit" markets only.
+- The portfolio treats different events as independent.
+- Market search scans the first 2,000 active markets (Gamma's offset limit).

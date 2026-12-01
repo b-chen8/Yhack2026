@@ -3,9 +3,38 @@ const router = express.Router();
 const {
   generatePayoffCurve,
   getPositionStats,
-  generateHedgePayoff,
   generateScenarioAnalysis,
 } = require('../utils/calculations');
+// Same math as the client pages (generated from client/src/lib; see scripts/sync-math.js)
+const barrier = require('../utils/shared/barrier');
+const portfolio = require('../utils/shared/portfolio');
+const { getSpot } = require('../services/crypto');
+
+const round2 = (v) => (v === null || v === undefined ? v : Math.round(v * 100) / 100);
+const round4 = (v) => (v === null || v === undefined ? v : Math.round(v * 10000) / 10000);
+
+function badRequest(message) {
+  const err = new Error(message);
+  err.status = 400;
+  return err;
+}
+
+function positiveNumber(v, name) {
+  const n = parseFloat(v);
+  if (!Number.isFinite(n) || n <= 0) throw badRequest(`${name} must be a positive number`);
+  return n;
+}
+
+function price01(v, name) {
+  const n = parseFloat(v);
+  if (!Number.isFinite(n) || n < 0 || n > 1) throw badRequest(`${name} must be between 0 and 1`);
+  return n;
+}
+
+function oneOf(v, allowed, name) {
+  if (!allowed.includes(v)) throw badRequest(`${name} must be one of ${allowed.join(', ')}`);
+  return v;
+}
 
 /**
  * POST /api/analytics/pnl
@@ -53,77 +82,123 @@ router.post('/pnl', (req, res, next) => {
 
 /**
  * POST /api/analytics/hedge
- * Calculate combined payoff for crypto + prediction market hedge.
+ * A crypto position hedged with one-touch barrier markets
+ * ("Will BTC dip to $55,000 by …?"), valued at expiry.
  *
  * Body: {
- *   cryptoSize, cryptoEntryPrice, cryptoAsset,
- *   hedgeShares, hedgeEntryPrice, hedgeSide,
- *   hedgeMarketQuestion?,
- *   priceRange: { min, max }
+ *   asset?: 'BTC'|'ETH'|'SOL',          // used to look up spot when spot is omitted
+ *   spot?: number,
+ *   position: { direction: 'long'|'short', sizeUsd, entry? },   // entry defaults to spot
+ *   expiry: ISO date,                    // the barrier markets' deadline
+ *   legs: [{ direction: 'up'|'down', strike, side: 'YES'|'NO', shares,
+ *            cost,                       // price paid per share of `side`, 0–1
+ *            marketPrice?,               // YES mid, used to back out implied vol
+ *            sigma? }],                  // vol override for this leg
+ *   vol?: number,                        // reference vol (e.g. 0.6); default: median leg implied vol
+ *   priceRange?: { min, max }, steps?: number
  * }
  */
-router.post('/hedge', (req, res, next) => {
+router.post('/hedge', async (req, res, next) => {
   try {
-    const {
-      cryptoSize,
-      cryptoEntryPrice,
-      cryptoAsset,
-      hedgeShares,
-      hedgeEntryPrice,
-      hedgeSide,
-      hedgeMarketQuestion,
-      priceRange,
-    } = req.body;
+    const { asset, position = {}, expiry, legs = [], priceRange } = req.body;
 
-    const required = { cryptoSize, cryptoEntryPrice, hedgeShares, hedgeEntryPrice, hedgeSide };
-    for (const [key, val] of Object.entries(required)) {
-      if (val === undefined || val === null) {
-        return res.status(400).json({ error: `${key} is required` });
+    let spot = req.body.spot !== undefined ? positiveNumber(req.body.spot, 'spot') : null;
+    if (spot === null) {
+      if (!asset) throw badRequest('give spot, or asset so spot can be looked up');
+      spot = (await getSpot(asset)).price;
+    }
+
+    const pos = {
+      direction: oneOf(position.direction ?? 'long', ['long', 'short'], 'position.direction'),
+      sizeUsd: positiveNumber(position.sizeUsd, 'position.sizeUsd'),
+      entry: position.entry !== undefined ? positiveNumber(position.entry, 'position.entry') : spot,
+    };
+
+    if (!expiry || Number.isNaN(new Date(expiry).getTime())) throw badRequest('expiry must be an ISO date');
+    const years = barrier.yearsUntil(expiry);
+    if (years <= 0) throw badRequest('expiry must be in the future');
+
+    if (!Array.isArray(legs)) throw badRequest('legs must be an array');
+    const parsed = legs.map((l, i) => {
+      const leg = {
+        id: String(l.id ?? i),
+        direction: oneOf(l.direction, ['up', 'down'], `legs[${i}].direction`),
+        strike: positiveNumber(l.strike, `legs[${i}].strike`),
+        side: oneOf(l.side ?? 'YES', ['YES', 'NO'], `legs[${i}].side`),
+        shares: positiveNumber(l.shares, `legs[${i}].shares`),
+        cost: price01(l.cost, `legs[${i}].cost`),
+      };
+      const marketPrice = l.marketPrice !== undefined ? price01(l.marketPrice, `legs[${i}].marketPrice`) : null;
+      const iv = marketPrice !== null ? barrier.impliedVol(leg.direction, marketPrice, spot, leg.strike, years) : null;
+      return { leg, iv, sigmaOverride: l.sigma !== undefined ? positiveNumber(l.sigma, `legs[${i}].sigma`) : null };
+    });
+
+    const ivs = parsed.map((p) => p.iv).filter((v) => v !== null).sort((a, b) => a - b);
+    const medianIv = ivs.length ? ivs[Math.floor((ivs.length - 1) / 2)] : null;
+    const refVol = req.body.vol !== undefined ? positiveNumber(req.body.vol, 'vol') : medianIv ?? 0.6;
+
+    const legInputs = parsed.map((p) => ({ ...p.leg, sigma: p.sigmaOverride ?? p.iv ?? refVol }));
+
+    // Default range: ±3σ of the expiry distribution, widened to include barriers and entry
+    let min;
+    let max;
+    if (priceRange) {
+      min = positiveNumber(priceRange.min, 'priceRange.min');
+      max = positiveNumber(priceRange.max, 'priceRange.max');
+      if (max <= min) throw badRequest('priceRange.max must exceed priceRange.min');
+    } else {
+      const width = Math.max(0.1, 3 * refVol * Math.sqrt(Math.max(years, 1 / 365)));
+      min = spot * Math.exp(-width);
+      max = spot * Math.exp(width);
+      for (const p of [pos.entry, ...legInputs.map((l) => l.strike)]) {
+        min = Math.min(min, p * 0.95);
+        max = Math.max(max, p * 1.05);
       }
     }
+    const steps = Math.min(1000, Math.max(10, parseInt(req.body.steps, 10) || 200));
 
-    if (!['YES', 'NO'].includes(hedgeSide)) {
-      return res.status(400).json({ error: 'hedgeSide must be YES or NO' });
-    }
+    const curve = barrier.hedgeCurve(pos, legInputs, spot, years, min, max, steps);
 
-    const min = parseFloat(priceRange?.min ?? cryptoEntryPrice * 0.5);
-    const max = parseFloat(priceRange?.max ?? cryptoEntryPrice * 1.5);
-    const steps = 100;
-
-    const pricePoints = Array.from({ length: steps + 1 }, (_, i) => min + (i / steps) * (max - min));
-
-    const curve = generateHedgePayoff(
-      parseFloat(cryptoSize),
-      parseFloat(cryptoEntryPrice),
-      parseFloat(hedgeShares),
-      parseFloat(hedgeEntryPrice),
-      hedgeSide,
-      pricePoints
-    );
-
-    const totalPnls = curve.map((p) => p.totalPnl);
-    const maxProfit = Math.max(...totalPnls);
-    const maxLoss = Math.min(...totalPnls);
-
-    // Find approx breakeven price
-    let breakeven = null;
+    const breakevens = [];
     for (let i = 1; i < curve.length; i++) {
-      if ((curve[i - 1].totalPnl < 0 && curve[i].totalPnl >= 0) ||
-          (curve[i - 1].totalPnl >= 0 && curve[i].totalPnl < 0)) {
-        breakeven = (curve[i - 1].assetPrice + curve[i].assetPrice) / 2;
-        break;
+      const a = curve[i - 1];
+      const b = curve[i];
+      if ((a.hedged < 0) !== (b.hedged < 0)) {
+        const x = a.price + ((0 - a.hedged) / (b.hedged - a.hedged)) * (b.price - a.price);
+        const last = breakevens[breakevens.length - 1];
+        if (last === undefined || Math.abs(x / last - 1) > 0.01) breakevens.push(x);
       }
     }
+
+    const legsOut = legInputs.map((l, i) => {
+      const touch = barrier.touchProbability(l.direction, spot, l.strike, refVol, years);
+      const fair = l.side === 'YES' ? touch : 1 - touch;
+      return {
+        ...l,
+        impliedVol: round4(parsed[i].iv),
+        fairValue: round4(fair),
+        edge: round2(l.shares * (fair - l.cost)),
+        sharesToCover: barrier.sharesToCover(pos, l, legInputs.filter((o) => o !== l), spot, years),
+      };
+    });
 
     res.json({
-      cryptoAsset: cryptoAsset || 'CRYPTO',
-      hedgeMarketQuestion: hedgeMarketQuestion || null,
-      curve,
+      spot,
+      years: round4(years),
+      refVol: round4(refVol),
+      position: pos,
+      legs: legsOut,
+      curve: curve.map((p) => ({
+        price: round2(p.price),
+        unhedged: round2(p.unhedged),
+        hedged: round2(p.hedged),
+        hedgedLow: round2(p.hedgedLow),
+        hedgedHigh: round2(p.hedgedHigh),
+      })),
       stats: {
-        maxProfit: Math.round(maxProfit * 100) / 100,
-        maxLoss: Math.round(maxLoss * 100) / 100,
-        breakeven: breakeven !== null ? Math.round(breakeven * 100) / 100 : null,
-        hedgeRatio: Math.round((parseFloat(hedgeShares) * parseFloat(hedgeEntryPrice) / parseFloat(cryptoSize)) * 100) / 100,
+        premium: round2(legInputs.reduce((s, l) => s + l.shares * l.cost, 0)),
+        edge: round2(legsOut.reduce((s, l) => s + l.edge, 0)),
+        breakevens: breakevens.map(round2),
       },
     });
   } catch (err) {
@@ -163,76 +238,68 @@ router.post('/scenario', (req, res, next) => {
 
 /**
  * POST /api/analytics/portfolio
- * Combined portfolio payoff across multiple prediction market positions.
+ * Probability-weighted outcomes at resolution for a set of positions.
+ * Positions on the same market resolve together; positions sharing a `group`
+ * (e.g. a Polymarket negRisk event) can have at most one YES. Current prices are
+ * used as probabilities; different groups are treated as independent.
  *
  * Body: {
- *   positions: [{ shares, entryPrice, side, marketQuestion, currentPrice }]
+ *   positions: [{ marketQuestion, side: 'YES'|'NO', shares,
+ *                 entryPrice, currentPrice,     // YES prices, 0–1
+ *                 marketId?, group?, groupLabel? }]
  * }
  */
 router.post('/portfolio', (req, res, next) => {
   try {
     const { positions } = req.body;
-
     if (!Array.isArray(positions) || positions.length === 0) {
-      return res.status(400).json({ error: 'positions must be a non-empty array' });
+      throw badRequest('positions must be a non-empty array');
     }
 
-    // Build scenario labels: all combinations of YES/NO for each market
-    const n = positions.length;
-    const totalScenarios = Math.pow(2, n);
-    const curve = [];
+    const parsed = positions.map((p, i) => ({
+      id: String(p.id ?? i),
+      marketQuestion: String(p.marketQuestion || `Market ${i + 1}`),
+      side: oneOf(p.side, ['YES', 'NO'], `positions[${i}].side`),
+      shares: positiveNumber(p.shares, `positions[${i}].shares`),
+      entryPrice: price01(p.entryPrice, `positions[${i}].entryPrice`),
+      currentPrice: price01(p.currentPrice ?? p.entryPrice, `positions[${i}].currentPrice`),
+      marketId: p.marketId ? String(p.marketId) : undefined,
+      group: p.group ? String(p.group) : null,
+      groupLabel: p.groupLabel ? String(p.groupLabel) : null,
+    }));
 
-    for (let mask = 0; mask < totalScenarios; mask++) {
-      let label = '';
-      let totalPnl = 0;
-      const breakdown = [];
+    const groups = portfolio.buildGroups(parsed);
+    const dist = portfolio.pnlDistribution(groups);
+    const scenarios = portfolio.enumerateScenarios(groups, 256);
 
-      positions.forEach((pos, idx) => {
-        const shares = parseFloat(pos.shares);
-        const entryPrice = parseFloat(pos.entryPrice);
-        const { side, marketQuestion } = pos;
-
-        // Bit `idx` of mask tells us whether market idx resolves YES
-        const resolvesYes = (mask >> idx) & 1;
-        const resolutionProb = resolvesYes ? 1 : 0;
-
-        let pnl;
-        if (side === 'YES') {
-          pnl = shares * (resolutionProb - entryPrice);
-        } else {
-          pnl = shares * ((1 - resolutionProb) - (1 - entryPrice));
-        }
-
-        const outcomeLabel = resolvesYes ? 'YES' : 'NO';
-        label += (idx > 0 ? ' / ' : '') + `${marketQuestion?.slice(0, 20) || `M${idx + 1}`}:${outcomeLabel}`;
-        totalPnl += pnl;
-        breakdown.push({
-          market: marketQuestion || `Market ${idx + 1}`,
-          outcome: outcomeLabel,
-          pnl: Math.round(pnl * 100) / 100,
-        });
-      });
-
-      curve.push({
-        label,
-        totalPnl: Math.round(totalPnl * 100) / 100,
-        breakdown,
-      });
-    }
-
-    // Sort by totalPnl descending
-    curve.sort((a, b) => b.totalPnl - a.totalPnl);
-
-    const pnls = curve.map((c) => c.totalPnl);
     res.json({
-      curve,
       summary: {
-        bestCase: Math.max(...pnls),
-        worstCase: Math.min(...pnls),
-        avgCase: Math.round((pnls.reduce((a, b) => a + b, 0) / pnls.length) * 100) / 100,
-        positiveScenariosCount: pnls.filter((p) => p > 0).length,
-        totalScenarios,
+        expected: round2(groups.reduce((s, g) => s + g.expected, 0)),
+        markToMarket: round2(parsed.reduce((s, p) => s + portfolio.markToMarket(p), 0)),
+        worstCase: round2(groups.reduce((s, g) => s + g.worst, 0)),
+        bestCase: round2(groups.reduce((s, g) => s + g.best, 0)),
+        chanceOfProfit: round4(portfolio.probWhere(dist, (v) => v > 0.005)),
+        tail5: round2(portfolio.quantile(dist, 0.05)),
+        scenarioCount: portfolio.scenarioCount(groups),
+        approximate: dist.approximate,
       },
+      groups: groups.map((g) => ({
+        label: g.label,
+        exclusive: g.exclusive,
+        positions: g.positions.map((p) => p.id),
+        expected: round2(g.expected),
+        worstCase: round2(g.worst),
+        bestCase: round2(g.best),
+        priceSum: round4(g.priceSum),
+        outcomes: g.outcomes.map((o) => ({ label: o.label, prob: round4(o.prob), pnl: round2(o.pnl) })),
+      })),
+      histogram: portfolio.histogram(dist, 30).map((b) => ({
+        from: round2(b.from),
+        to: round2(b.to),
+        prob: round4(b.prob),
+      })),
+      // Every combination, best first; null when there are more than 256
+      scenarios: scenarios && scenarios.map((s) => ({ prob: round4(s.prob), pnl: round2(s.pnl), outcomes: s.outcomes })),
     });
   } catch (err) {
     next(err);

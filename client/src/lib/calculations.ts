@@ -43,40 +43,6 @@ export function calculatePositionStats(shares: number, entryPrice: number, side:
   return { cost, maxProfit, maxLoss, breakeven, riskReward };
 }
 
-export function generateHedgePayoff(
-  cryptoSize: number,
-  cryptoEntry: number,
-  hedgeShares: number,
-  hedgeEntry: number,
-  hedgeSide: 'YES' | 'NO',
-  priceMin: number,
-  priceMax: number,
-  steps = 100
-) {
-  const points = [];
-  const range = priceMax - priceMin || 1;
-
-  for (let i = 0; i <= steps; i++) {
-    const assetPrice = priceMin + (i / steps) * (priceMax - priceMin);
-    const cryptoPnl = cryptoSize * (assetPrice / cryptoEntry - 1);
-
-    // Normalized price position [0=low, 1=high]; flip for hedge correlation
-    const normalised = (assetPrice - priceMin) / range;
-    const yesProbability = 1 - normalised;
-    const hedgeCurrentPrice = hedgeSide === 'YES' ? yesProbability : (1 - yesProbability);
-    const hedgeCostPerShare = hedgeSide === 'YES' ? hedgeEntry : (1 - hedgeEntry);
-    const hedgePnl = hedgeShares * (hedgeCurrentPrice - hedgeCostPerShare);
-
-    points.push({
-      assetPrice: Math.round(assetPrice * 100) / 100,
-      cryptoPnl: Math.round(cryptoPnl * 100) / 100,
-      hedgePnl: Math.round(hedgePnl * 100) / 100,
-      totalPnl: Math.round((cryptoPnl + hedgePnl) * 100) / 100,
-    });
-  }
-  return points;
-}
-
 export function formatCurrency(value: number, compact = false): string {
   if (compact) {
     if (Math.abs(value) >= 1_000_000) return `$${(value / 1_000_000).toFixed(2)}M`;

@@ -1,8 +1,24 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import axios from 'axios'
 
-const WS_URL = 'wss://ws-subscriptions-clob.polymarket.com/ws/'
+const WS_URL = 'wss://ws-subscriptions-clob.polymarket.com/ws/market'
 const POLL_INTERVAL_MS = 12000 // poll every 12s when WS is not connected
+const PING_INTERVAL_MS = 10000 // Polymarket drops idle sockets; it expects a text "PING"
+// Polymarket's displayed price: bid/ask midpoint, or last trade if the spread is wider than this
+const MAX_MID_SPREAD = 0.1
+
+type Level = { price: string }
+
+function validPrice(p: number) {
+  return !isNaN(p) && p > 0 && p <= 1
+}
+
+/** Best bid/ask from a full book snapshot (levels aren't guaranteed to be sorted). */
+function bestOf(bids: Level[] = [], asks: Level[] = []) {
+  const b = bids.map((l) => parseFloat(l.price)).filter(validPrice)
+  const a = asks.map((l) => parseFloat(l.price)).filter(validPrice)
+  return { bid: b.length ? Math.max(...b) : NaN, ask: a.length ? Math.min(...a) : NaN }
+}
 
 export interface LivePrice {
   tokenId: string
@@ -23,7 +39,10 @@ export function useLivePrices({ tokenIds, enabled = true }: UsePolymarketWSOptio
   const [status, setStatus] = useState<ConnectionStatus>('disconnected')
   const wsRef = useRef<WebSocket | null>(null)
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pingTimer = useRef<ReturnType<typeof setInterval> | null>(null)
   const tokenIdsRef = useRef(tokenIds)
+  // Assets whose spread is too wide for a midpoint: these follow last trade instead
+  const wideSpread = useRef<Set<string>>(new Set())
 
   // Keep ref in sync so reconnect logic uses latest token list
   useEffect(() => {
@@ -40,46 +59,61 @@ export function useLivePrices({ tokenIds, enabled = true }: UsePolymarketWSOptio
 
     ws.onopen = () => {
       setStatus('connected')
-      // Subscribe to market channel for all token IDs
-      const msg = JSON.stringify({
-        auth: {},
-        type: 'subscribe',
-        channel: 'market',
-        markets: tokenIdsRef.current,
-      })
-      ws.send(msg)
+      // Subscribe to the market channel for all token IDs
+      ws.send(JSON.stringify({ type: 'market', assets_ids: tokenIdsRef.current }))
+      pingTimer.current = setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) ws.send('PING')
+      }, PING_INTERVAL_MS)
     }
 
     ws.onmessage = (event) => {
+      let data: unknown
       try {
-        const data = JSON.parse(event.data)
-
-        // Handle array of events
-        const events = Array.isArray(data) ? data : [data]
-        const updates: Record<string, number> = {}
-
-        for (const ev of events) {
-          // Price book event: { asset_id, price, side, ... }
-          if (ev.asset_id && ev.price) {
-            const p = parseFloat(ev.price)
-            if (!isNaN(p) && p > 0 && p <= 1) {
-              updates[ev.asset_id] = p
-            }
-          }
-          // Trade event: { market, price, ... }
-          if (ev.market && ev.price && !ev.asset_id) {
-            const p = parseFloat(ev.price)
-            if (!isNaN(p) && p > 0 && p <= 1) {
-              updates[ev.market] = p
-            }
-          }
-        }
-
-        if (Object.keys(updates).length > 0) {
-          setPrices((prev) => ({ ...prev, ...updates }))
-        }
+        data = JSON.parse(event.data)
       } catch {
-        // ignore parse errors
+        return // "PONG" keepalive replies aren't JSON
+      }
+
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- untyped feed; fields checked below
+      const events = (Array.isArray(data) ? data : [data]) as any[]
+      const updates: Record<string, number> = {}
+
+      // Midpoint when the spread is tight; otherwise remember to follow last trade
+      const applyQuote = (assetId: string, bid: number, ask: number) => {
+        if (!assetId || !validPrice(bid) || !validPrice(ask)) return
+        if (ask - bid <= MAX_MID_SPREAD) {
+          wideSpread.current.delete(assetId)
+          updates[assetId] = Math.round(((bid + ask) / 2) * 10000) / 10000
+        } else {
+          wideSpread.current.add(assetId)
+        }
+      }
+
+      for (const ev of events) {
+        switch (ev?.event_type) {
+          case 'book': {
+            // Full snapshot on subscribe: { asset_id, bids: [{price,size}], asks: [...] }
+            const { bid, ask } = bestOf(ev.bids, ev.asks)
+            applyQuote(ev.asset_id, bid, ask)
+            break
+          }
+          case 'price_change':
+            // { market, price_changes: [{ asset_id, best_bid, best_ask, ... }] }
+            // (each entry's `price` is the order level that changed, not the market price)
+            for (const pc of ev.price_changes ?? []) {
+              applyQuote(pc.asset_id, parseFloat(pc.best_bid), parseFloat(pc.best_ask))
+            }
+            break
+          case 'last_trade_price': {
+            const p = parseFloat(ev.price)
+            if (wideSpread.current.has(ev.asset_id) && validPrice(p)) updates[ev.asset_id] = p
+            break
+          }
+        }
+      }
+
+      if (Object.keys(updates).length > 0) {
+        setPrices((prev) => ({ ...prev, ...updates }))
       }
     }
 
@@ -88,12 +122,11 @@ export function useLivePrices({ tokenIds, enabled = true }: UsePolymarketWSOptio
     }
 
     ws.onclose = () => {
+      if (pingTimer.current) clearInterval(pingTimer.current)
       setStatus('disconnected')
       wsRef.current = null
       // Auto-reconnect after 5s
-      if (enabled) {
-        reconnectTimer.current = setTimeout(connect, 5000)
-      }
+      reconnectTimer.current = setTimeout(connect, 5000)
     }
   }, [enabled])
 
@@ -103,7 +136,12 @@ export function useLivePrices({ tokenIds, enabled = true }: UsePolymarketWSOptio
     }
     return () => {
       if (reconnectTimer.current) clearTimeout(reconnectTimer.current)
-      wsRef.current?.close()
+      if (pingTimer.current) clearInterval(pingTimer.current)
+      const ws = wsRef.current
+      if (ws) {
+        ws.onclose = null // intentional close: don't schedule a reconnect
+        ws.close()
+      }
       wsRef.current = null
     }
   }, [enabled, connect, tokenIds.join(',')])  // reconnect if token list changes
