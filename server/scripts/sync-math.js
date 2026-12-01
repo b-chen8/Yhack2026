@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Copies the pricing math the client uses into the server, so the API and the UI
+ * Copies the pricing math and Gamma parsing the client uses into the server, so the API and the UI
  * can never disagree. The TypeScript files in client/src/lib are the source of truth;
  * this transpiles them to CommonJS in server/src/utils/shared/.
  *
@@ -18,7 +18,7 @@ try {
   process.exit(1);
 }
 
-const FILES = ['barrier.ts', 'portfolio.ts'];
+const FILES = ['barrier.ts', 'portfolio.ts', 'gamma.ts'];
 const outDir = path.join(root, 'server', 'src', 'utils', 'shared');
 fs.mkdirSync(outDir, { recursive: true });
 

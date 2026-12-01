@@ -77,6 +77,18 @@ async function getMarketsKeyset(params = {}, afterCursor) {
 }
 
 /**
+ * Gamma's full-text search over active events. Each event carries its markets in full.
+ * @param {string} q
+ * @param {number} [limitPerType]
+ */
+async function searchEvents(q, limitPerType = 20) {
+  const response = await gammaClient.get('/public-search', {
+    params: { q, limit_per_type: limitPerType, events_status: 'active' },
+  });
+  return response.data?.events || [];
+}
+
+/**
  * Fetch a single market by Gamma ID (numeric) or condition ID (0x…).
  * Gamma's /markets/{id} only accepts the numeric ID; condition IDs go through a filter.
  * Returns null when no market matches.
@@ -206,6 +218,7 @@ module.exports = {
   // Gamma
   getMarkets,
   getMarketsKeyset,
+  searchEvents,
   getMarketById,
   getEvents,
   getEventById,

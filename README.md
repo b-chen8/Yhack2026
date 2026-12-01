@@ -2,6 +2,8 @@
 
 A TradFi-style analytics suite for Polymarket prediction markets. Originally built for YHack 2026.
 
+**Live demo: https://b-chen8.github.io/Yhack2026/**
+
 PolyLens gives prediction-market traders the kind of tooling that exists for options and futures: payoff curves, hedging with implied volatility, and probability-weighted portfolio risk. It uses live Polymarket data throughout.
 
 ## Tools
@@ -34,19 +36,22 @@ Add positions by searching Polymarket (or manually) and see the distribution of 
 
 ```
 PolyLens/
-├── client/              React + TypeScript frontend (Vite)
+├── client/              React + TypeScript app (Vite): the whole UI, runs on its own
 │   └── src/lib/
+│       ├── api.ts         fetches from Polymarket and Coinbase directly
+│       ├── gamma.ts       parses Gamma responses (markets, search, barrier ladders)
 │       ├── barrier.ts     one-touch pricing, implied vol, hedge payoff
 │       └── portfolio.ts   outcome groups, P&L distribution
-└── server/              Express backend
-    ├── scripts/sync-math.js   copies client/src/lib math into the server
-    └── src/utils/shared/      generated: do not edit
+├── server/              Optional Express API (same data and analytics over HTTP)
+│   ├── scripts/sync-math.js   copies client/src/lib code into the server
+│   └── src/utils/shared/      generated: do not edit
+└── .github/workflows/pages.yml   deploys the client to GitHub Pages
 ```
 
 **Frontend:** React 18, TypeScript, Tailwind CSS, Recharts, React Query, React Router
-**Backend:** Express.js, Axios, Mongoose (optional)
+**Backend (optional):** Express.js, Axios, Mongoose
 
-The pages compute everything in the browser so they update instantly. The `/api/analytics` endpoints run the **same code**: `client/src/lib/barrier.ts` and `portfolio.ts` are the source of truth, and `npm run sync-math` (in `server/`) transpiles them into `server/src/utils/shared/`. Run it after changing either file.
+The app is a **static site**. Every API it uses allows cross-origin requests, so the browser fetches live data directly and does all the analytics itself; no backend is needed. The Express server is an optional HTTP API over the **same code**: `client/src/lib/gamma.ts`, `barrier.ts` and `portfolio.ts` are the source of truth, and `npm run sync-math` (in `server/`) transpiles them into `server/src/utils/shared/`. Run it after changing any of them.
 
 **Data sources** (no API keys needed):
 - [Gamma API](https://gamma-api.polymarket.com): markets, events, prices, volume
@@ -55,50 +60,46 @@ The pages compute everything in the browser so they update instantly. The `/api/
 - [Polymarket market WebSocket](https://docs.polymarket.com) (`wss://ws-subscriptions-clob.polymarket.com/ws/market`): live price updates
 - [Coinbase spot prices](https://api.coinbase.com/v2/prices/BTC-USD/spot): crypto spot for the Hedge Tool
 
-## Setup
+## Run locally
 
-### Prerequisites
-- Node.js 18+
-- MongoDB (optional): only used to store simulated orders. The server starts without it.
-
-### 1. Install
+Requires Node.js 18+.
 
 ```bash
-cd server && npm install
-cd ../client && npm install
+cd client
+npm install
+npm run dev
 ```
 
-### 2. Configure
+Open **http://localhost:3000**. That's the whole app; it needs no server.
+
+### Optional: the API server
 
 ```bash
-cp server/.env.example server/.env
+cd server
+npm install
+cp .env.example .env
+npm start            # http://localhost:5000
 ```
 
 ```bash
 # server/.env
-MONGODB_URI=mongodb://localhost:27017/polymarket
+MONGODB_URI=mongodb://localhost:27017/polymarket   # optional: only stores simulated orders
 PORT=5000
 POLYMARKET_API_KEY=   # not needed: all data used here is public
 ```
 
-### 3. Run
+## Deploying the demo
 
-```bash
-# Terminal 1: backend (port 5000)
-cd server && npm start
+`.github/workflows/pages.yml` builds `client/` and publishes it to GitHub Pages on every push to `main` (or run it by hand from the Actions tab). One-time setup: **Settings → Pages → Source: GitHub Actions**.
 
-# Terminal 2: frontend (port 3000)
-cd client && npm run dev
-```
+The build uses relative asset paths and hash URLs (`/#/hedge`), so it works under any subpath and deep links survive a reload. To host it elsewhere, run `npm run build` in `client/` and serve `client/dist/` as static files.
 
-Open **http://localhost:3000**.
-
-## API
+## API (optional server)
 
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/api/markets` | Active markets (paginated). `outcomes`, `outcomePrices` and `clobTokenIds` are returned as arrays |
-| GET | `/api/markets/search?q=` | Search open markets by question (scans the first 2,000) |
+| GET | `/api/markets/search?q=` | Search all open markets (every word must match the question, group label or event title), each tagged with its event |
 | GET | `/api/markets/count` | Number of active markets, counted in the background and cached (`null` until the first count finishes, which takes a few minutes) |
 | GET | `/api/markets/prices?tokenIds=` | Last-trade prices for up to 50 token IDs |
 | GET | `/api/markets/:id` | One market, by Gamma ID or condition ID (`0x…`) |
@@ -141,7 +142,7 @@ POST /api/analytics/portfolio
 ## Real-time prices
 
 1. **WebSocket:** subscribes to Polymarket's market channel for the YES tokens on screen. The displayed price follows Polymarket's rule: the bid/ask midpoint, or the last trade when the spread is wider than 10¢. The connection is kept alive with a `PING` every 10s and reconnects automatically.
-2. **Polling fallback:** while the WebSocket is down, prices are polled from `/api/markets/prices` every 12 seconds.
+2. **Polling fallback:** while the WebSocket is down, last-trade prices are polled from the CLOB API every 12 seconds.
 
 React Query also refetches market lists every 15–20 seconds.
 
@@ -169,4 +170,4 @@ These closed forms agree with Monte Carlo simulation to within about 2%; discret
 
 - The Hedge Tool supports BTC, ETH and SOL, and the "What price will X hit" markets only.
 - The portfolio treats different events as independent.
-- Market search scans the first 2,000 active markets (Gamma's offset limit).
+- Browsing pages through the most active markets; Gamma caps paging at about 2,000 markets (search covers all of them).

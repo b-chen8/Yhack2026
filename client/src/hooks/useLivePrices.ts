@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
-import axios from 'axios'
+import { fetchLastTradePrices } from '../lib/api'
 
 const WS_URL = 'wss://ws-subscriptions-clob.polymarket.com/ws/market'
 const POLL_INTERVAL_MS = 12000 // poll every 12s when WS is not connected
@@ -156,11 +156,9 @@ export function useLivePrices({ tokenIds, enabled = true }: UsePolymarketWSOptio
       // Only poll if WS isn't connected
       if (wsRef.current?.readyState === WebSocket.OPEN) return
       try {
-        const res = await axios.get<Record<string, number>>('/api/markets/prices', {
-          params: { tokenIds: tokenIds.slice(0, 30).join(',') },
-        })
-        if (res.data && typeof res.data === 'object') {
-          setPrices((prev) => ({ ...prev, ...res.data }))
+        const latest = await fetchLastTradePrices(tokenIds.slice(0, 30))
+        if (Object.keys(latest).length > 0) {
+          setPrices((prev) => ({ ...prev, ...latest }))
         }
       } catch {
         // ignore polling errors

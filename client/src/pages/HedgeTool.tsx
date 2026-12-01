@@ -253,10 +253,12 @@ export default function HedgeTool() {
       ? spot * (direction === 'long' ? 0.8 : 1.2)
       : 0
   const stress = spot ? hedgePnlAt(position, legInputs, spot, years, stressPrice) : null
-  // Edge: model value of the legs at the reference vol, minus what they cost
+  // Edge: model value of the legs minus what they cost. Each leg is valued at its own
+  // sigma: its implied vol in market mode (value = mid, so edge = spread paid), or
+  // the user's vol in "my view" mode.
   const edge = spot
     ? legInputs.reduce((s, l) => {
-        const p = touchProbability(l.direction, spot, l.strike, refVol, years)
+        const p = touchProbability(l.direction, spot, l.strike, l.sigma, years)
         return s + l.shares * ((l.side === 'YES' ? p : 1 - p) - l.cost)
       }, 0)
     : 0
@@ -530,9 +532,9 @@ export default function HedgeTool() {
               tone={stress && stress.hedged >= 0 ? 'green' : 'red'}
             />
             <Stat
-              label={`Edge @ ${(refVol * 100).toFixed(0)}% vol`}
+              label={volMode === 'custom' ? `Edge @ ${customVolPct}% vol` : 'Edge vs market mid'}
               value={signed(edge)}
-              sub={volMode === 'market' ? '≈ bid/ask spread paid' : 'model value − cost'}
+              sub={volMode === 'market' ? 'bid/ask spread paid' : 'model value − cost'}
               tone={edge >= 0 ? 'green' : 'red'}
             />
             <Stat

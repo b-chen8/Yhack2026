@@ -48,7 +48,7 @@ export default function Markets() {
 
   const { data: browsedMarkets = [] as Market[], isLoading: browseLoading, error: browseError, refetch } = useQuery<Market[]>({
     queryKey: ['markets', 'browse', page],
-    queryFn: () => fetchMarkets({ limit, offset: page * limit, active: true }),
+    queryFn: () => fetchMarkets({ limit, offset: page * limit }),
     placeholderData: (prev) => prev,
     refetchInterval: 15000,
     enabled: !isSearching,
